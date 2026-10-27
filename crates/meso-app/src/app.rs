@@ -65,8 +65,8 @@ impl WxApplication {
         wx
     }
 
-    pub fn run(&self) -> i32 {
-        self.app.run().value()
+    pub fn run_with_args(&self, args: &[String]) -> i32 {
+        self.app.run_with_args(args).value()
     }
 }
 

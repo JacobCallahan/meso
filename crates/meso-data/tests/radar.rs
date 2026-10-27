@@ -140,6 +140,39 @@ async fn fetch_level2_velocity_partial_and_decompress_ktlx() {
     );
 }
 
+/// Fetch one complete Level 2 volume and verify the four calibrated moments
+/// used by the nowcast dataset path.
+#[tokio::test]
+#[ignore = "requires network access to tgftp.nws.noaa.gov"]
+async fn fetch_full_level2_and_decode_moments_ktlx() {
+    let client = wx_client();
+    let dl = RadarDownloader::new(client);
+    let (filename, base_url) = dl
+        .latest_level2_filename("KTLX")
+        .await
+        .expect("fetch Level 2 filename");
+    let decompressed = dl
+        .fetch_level2_full_decompressed(&format!("{base_url}{filename}"))
+        .await
+        .expect("fetch and decompress complete Level 2 volume");
+    let moments = tokio::task::spawn_blocking(move || level2::decode_moments(&decompressed))
+        .await
+        .expect("moment decoder task")
+        .expect("decode Level 2 moments");
+
+    for moment in [
+        level2::Level2Moment::Reflectivity,
+        level2::Level2Moment::Velocity,
+        level2::Level2Moment::DifferentialReflectivity,
+        level2::Level2Moment::CorrelationCoefficient,
+    ] {
+        assert!(
+            moments.radials.get(&moment).is_some_and(|radials| !radials.is_empty()),
+            "expected {moment:?} radials"
+        );
+    }
+}
+
 /// Verify that `level2_filenames_for_animation` returns a non-empty list of
 /// plausible NEXRAD filenames for KTLX.
 #[tokio::test]

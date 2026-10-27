@@ -14,6 +14,7 @@ chrono.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
-
-[dev-dependencies]
-tokio = { workspace = true }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+safetensors = "0.4"

@@ -247,6 +247,9 @@ pub struct Config {
     /// Nowcast diffusion coefficient K (km^2 per minute)
     #[serde(default = "default_nowcast_diffusion")]
     pub nowcast_diffusion: f32,
+    /// Output directory for dev-mode nowcast scenario exports (empty = default data dir)
+    #[serde(default)]
+    pub nowcast_export_dir: String,
     // ── Updraft daemon ────────────────────────────────────────────────────────
     /// Enable the meso-updraft background caching daemon
     #[serde(default = "default_false")]
@@ -316,6 +319,7 @@ impl Default for Config {
             radar_vector_lead_minutes: default_radar_vector_lead_minutes(),
             radar_vector_interval_minutes: default_radar_vector_interval_minutes(),
             nowcast_diffusion: default_nowcast_diffusion(),
+            nowcast_export_dir: String::new(),
             updraft_enabled: false,
             updraft_interval_secs: default_updraft_interval_secs(),
         }
