@@ -12,6 +12,7 @@
 mod alerts_pane;
 mod app;
 mod config;
+mod export_dialog;
 mod forecast_pane;
 mod gl_blit;
 mod location_panel;
@@ -43,7 +44,13 @@ fn main() {
 
     tracing::info!("meso starting");
 
+    // GApplication rejects unknown flags, so consume --dev before it parses args.
+    let mut args: Vec<String> = std::env::args().collect();
+    let dev = args.iter().skip(1).any(|a| a == "--dev");
+    args.retain(|a| a != "--dev");
+    export_dialog::set_dev_mode(dev);
+
     let app = WxApplication::new();
-    let exit_code = app.run();
+    let exit_code = app.run_with_args(&args);
     std::process::exit(exit_code);
 }

@@ -15,3 +15,14 @@ Thumbs.db
 /.antigravitycli/
 /.vscode/
 /.idea/
+
+# exported nowcast scenarios
+/scenarios/
+
+# python training package
+TRAINING_GUIDE.md
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+/python/
