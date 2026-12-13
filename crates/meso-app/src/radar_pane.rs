@@ -136,7 +136,9 @@ impl RadarPaneState {
         };
         let mut vp = Viewport::new(site_center, 800, 600);
         vp.center = center;
-        vp.zoom = cfg.radar_zoom.max(0.1);
+        vp.zoom = cfg
+            .radar_zoom
+            .clamp(meso_render::viewport::min_zoom(), meso_render::viewport::MAX_ZOOM);
         let mut overlays = OverlaySet::new();
         overlays.rings_visible = cfg.radar_show_rings;
         overlays.roads_visible = cfg.radar_show_major_roads;

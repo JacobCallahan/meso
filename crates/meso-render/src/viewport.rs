@@ -8,6 +8,17 @@
 
 use meso_data::geo::latlon::LatLon;
 
+/// Zoom factor of one zoom-out/zoom-in button press; one zoom level.
+pub const ZOOM_STEP: f64 = 1.5;
+/// Maximum zoom (level 0).
+pub const MAX_ZOOM: f64 = 20.0;
+/// Highest zoom-out level allowed.
+pub const MAX_ZOOM_LEVEL: i32 = 11;
+/// Minimum zoom, i.e. `MAX_ZOOM_LEVEL` zoom-out steps from `MAX_ZOOM`.
+pub fn min_zoom() -> f64 {
+    MAX_ZOOM / ZOOM_STEP.powi(MAX_ZOOM_LEVEL)
+}
+
 /// Radar display viewport — defines the visible region and projection.
 #[derive(Debug, Clone)]
 pub struct Viewport {
@@ -85,9 +96,16 @@ impl Viewport {
         }
     }
 
+    /// Zoom level: 0 is fully zoomed in, +1 per zoom-out step.
+    pub fn zoom_level(&self) -> f64 {
+        // Rounded so exact-level boundaries aren't lost to float error.
+        let level = (MAX_ZOOM / self.zoom).ln() / ZOOM_STEP.ln();
+        (level * 1e6).round() / 1e6
+    }
+
     /// Zoom in/out by a factor (> 1 = zoom in).
     pub fn zoom_by(&mut self, factor: f64) {
-        self.zoom = (self.zoom * factor).clamp(0.1, 20.0);
+        self.zoom = (self.zoom * factor).clamp(min_zoom(), MAX_ZOOM);
     }
 
     /// Zoom by `factor` keeping the point at screen coordinates (px, py) fixed.
@@ -96,7 +114,7 @@ impl Viewport {
     /// is adjusted so that anchor maps back to the same screen position.
     pub fn zoom_around_screen_point(&mut self, px: f64, py: f64, factor: f64) {
         let anchor = self.screen_to_latlon(px, py);
-        self.zoom = (self.zoom * factor).clamp(0.1, 20.0);
+        self.zoom = (self.zoom * factor).clamp(min_zoom(), MAX_ZOOM);
         // Recompute where anchor would render now and shift center to compensate.
         let (new_ax, new_ay) = self.latlon_to_screen(&anchor);
         let dx_px = px - new_ax;
@@ -130,5 +148,20 @@ impl Viewport {
         let max_lon = tl.lon.max(tr.lon).max(bl.lon).max(br.lon) as f32;
 
         (min_lat, max_lat, min_lon, max_lon)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoom_is_capped_at_level_11() {
+        let mut vp = Viewport::new(LatLon { lat: 35.0, lon: -97.0 }, 800, 600);
+        vp.zoom_by(1e-6);
+        assert!((vp.zoom_level() - MAX_ZOOM_LEVEL as f64).abs() < 1e-6);
+        vp.zoom_by(1e6);
+        assert_eq!(vp.zoom, MAX_ZOOM);
+        assert_eq!(vp.zoom_level(), 0.0);
     }
 }
