@@ -17,6 +17,7 @@
 pub mod cairo_render;
 pub mod frame;
 pub mod geometry;
+pub mod lod;
 pub mod overlay;
 pub mod viewport;
 pub mod wgpu_render;

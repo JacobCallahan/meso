@@ -48,6 +48,10 @@ struct TemporalMetadata {
     total_frames: usize,
     frame_times_utc: Vec<String>,
     missing_frame_indices: Vec<usize>,
+    /// Slots whose scan was moved one slot from its nearest-rounded position to resolve a collision.
+    adjusted_frame_indices: Vec<usize>,
+    /// Scans omitted because they could not be placed within 1.5 slots of their true time.
+    dropped_scan_times_utc: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -192,14 +196,15 @@ pub fn write_scenario(
         .map(frame_epoch)
         .collect::<Result<Vec<_>>>()?;
     anyhow::ensure!(
-        timestamps.windows(2).all(|pair| pair[1] > pair[0]),
-        "scenario scan timestamps must be strictly increasing"
+        timestamps.windows(2).all(|pair| pair[1] >= pair[0]),
+        "scenario scan timestamps must not go backwards"
     );
-    let frame_indices = timeline_indices(&timestamps, 300);
-    anyhow::ensure!(
-        frame_indices.windows(2).all(|pair| pair[1] > pair[0]),
-        "multiple scans map to the same five-minute timeline slot"
-    );
+    let placement = assign_slots(&timestamps, 300);
+    let kept: Vec<&Level2Moments> = placement.kept.iter().map(|&(i, _)| &frames[i]).collect();
+    let frame_indices: Vec<usize> = placement.kept.iter().map(|&(_, slot)| slot).collect();
+    let dropped_times: Vec<i64> = placement.dropped.iter().map(|&i| timestamps[i]).collect();
+    let timestamps: Vec<i64> = placement.kept.iter().map(|&(i, _)| timestamps[i]).collect();
+    let adjusted: Vec<usize> = placement.adjusted;
     let scenario_name = format!(
         "{}_{}_{}",
         start.format("%Y-%m-%d"),
@@ -227,7 +232,9 @@ pub fn write_scenario(
         start_epoch,
         &timestamps,
         &frame_indices,
-        frames,
+        &adjusted,
+        &dropped_times,
+        &kept,
     );
     if let Err(error) = result {
         return Err(error.context(format!(
@@ -250,7 +257,9 @@ fn write_scenario_files(
     start_epoch: i64,
     timestamps: &[i64],
     frame_indices: &[usize],
-    frames: &[Level2Moments],
+    adjusted: &[usize],
+    dropped_times: &[i64],
+    frames: &[&Level2Moments],
 ) -> Result<()> {
     anyhow::ensure!(
         timestamps.len() == frames.len() && frame_indices.len() == frames.len(),
@@ -339,6 +348,16 @@ fn write_scenario_files(
                 })
                 .collect::<Result<Vec<_>>>()?,
             missing_frame_indices: missing_frame_indices(frame_indices),
+            adjusted_frame_indices: adjusted.to_vec(),
+            dropped_scan_times_utc: dropped_times
+                .iter()
+                .map(|&timestamp| {
+                    Utc.timestamp_opt(timestamp, 0)
+                        .single()
+                        .context("invalid dropped scan timestamp")
+                        .map(|time| time.to_rfc3339())
+                })
+                .collect::<Result<Vec<_>>>()?,
         },
         meteorology: MeteorologyMetadata {
             regime_tag,
@@ -488,6 +507,68 @@ fn timeline_indices(timestamps: &[i64], interval_secs: i64) -> Vec<usize> {
         .collect()
 }
 
+struct SlotPlacement {
+    /// (index into the input scans, assigned slot), strictly increasing in slot.
+    kept: Vec<(usize, usize)>,
+    dropped: Vec<usize>,
+    /// Slots whose scan sits one slot away from its nearest-rounded position.
+    adjusted: Vec<usize>,
+}
+
+/// Assign each scan a unique slot on the nominal timeline. Scans normally take the
+/// nearest slot; when two collide, either the later one moves to the next slot or the
+/// earlier one moves to the previous free slot, whichever leaves less total timing
+/// error. A scan that would end up more than 1.5 slots from its true time is dropped.
+fn assign_slots(timestamps: &[i64], interval_secs: i64) -> SlotPlacement {
+    let start = timestamps[0];
+    let interval = interval_secs as f64;
+    let err = |index: usize, slot: usize| {
+        ((timestamps[index] - start) as f64 - slot as f64 * interval).abs()
+    };
+    let max_err = interval * 1.5;
+    let nearest = timeline_indices(timestamps, interval_secs);
+    let mut kept: Vec<(usize, usize)> = Vec::with_capacity(timestamps.len());
+    let mut dropped = Vec::new();
+    for (index, &slot) in nearest.iter().enumerate() {
+        let Some(&(prev_index, prev_slot)) = kept.last() else {
+            kept.push((index, slot));
+            continue;
+        };
+        if slot > prev_slot {
+            kept.push((index, slot));
+            continue;
+        }
+        let later = prev_slot + 1;
+        let later_cost = err(prev_index, prev_slot) + err(index, later);
+        let earlier = prev_slot.checked_sub(1).filter(|&candidate| {
+            prev_index != 0
+                && err(prev_index, candidate) <= max_err
+                && kept.len().checked_sub(2).map_or(true, |i| kept[i].1 < candidate)
+        });
+        match earlier {
+            Some(candidate)
+                if err(prev_index, candidate) + err(index, prev_slot) < later_cost =>
+            {
+                let last = kept.len() - 1;
+                kept[last].1 = candidate;
+                kept.push((index, prev_slot));
+            }
+            _ if err(index, later) <= max_err => kept.push((index, later)),
+            _ => dropped.push(index),
+        }
+    }
+    let adjusted = kept
+        .iter()
+        .filter(|&&(index, slot)| slot != nearest[index])
+        .map(|&(_, slot)| slot)
+        .collect();
+    SlotPlacement {
+        kept,
+        dropped,
+        adjusted,
+    }
+}
+
 fn missing_frame_indices(frame_indices: &[usize]) -> Vec<usize> {
     let mut missing = Vec::new();
     let mut expected = 0usize;
@@ -554,6 +635,34 @@ mod tests {
         let indices = timeline_indices(&[0, 300, 900], 300);
         assert_eq!(indices, vec![0, 1, 3]);
         assert_eq!(missing_frame_indices(&indices), vec![2]);
+    }
+
+    #[test]
+    fn colliding_scans_are_shifted_to_the_closer_free_slot() {
+        // 0, 4.6 and 5.2 min: the last two both round to slot 1.
+        let placed = assign_slots(&[0, 276, 312], 300);
+        assert_eq!(placed.kept, vec![(0, 0), (1, 1), (2, 2)]);
+        assert_eq!(placed.adjusted, vec![2]);
+        assert!(placed.dropped.is_empty());
+        // 0, 6.2 and 7.5 min: earlier scan is better moved back only if slot 1 is free.
+        let placed = assign_slots(&[0, 330, 640, 660], 300);
+        let slots: Vec<usize> = placed.kept.iter().map(|&(_, s)| s).collect();
+        assert!(slots.windows(2).all(|w| w[1] > w[0]));
+    }
+
+    #[test]
+    fn earlier_scan_moves_back_when_that_fits_better() {
+        // slots round to 0, 2, 2: moving the middle scan to slot 1 (200 s off) and the
+        // last to slot 2 beats pushing the last to slot 3 (280 s off, middle 100 s off).
+        let placed = assign_slots(&[0, 500, 620], 300);
+        assert_eq!(placed.kept, vec![(0, 0), (1, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn scans_too_far_from_any_slot_are_dropped() {
+        let placed = assign_slots(&[0, 300, 301, 302], 300);
+        assert_eq!(placed.dropped, vec![3]);
+        assert_eq!(placed.kept, vec![(0, 0), (1, 1), (2, 2)]);
     }
 
     #[test]

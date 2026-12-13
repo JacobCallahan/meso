@@ -11,6 +11,9 @@ use wgpu::*;
 
 use crate::frame::RenderedImage;
 use crate::geometry::QuadBuffer;
+use crate::lod::{
+    LayerLod, Rgba, COUNTY_COLOR, LAKE_COLOR, ROAD_COLOR, STATE_COLOR,
+};
 use crate::viewport::Viewport;
 use meso_data::map_data::MapData;
 use meso_data::radar::color_palette::ColorPalette;
@@ -541,6 +544,8 @@ pub struct WgpuMapGeometry {
     pub lakes_count: u32,
     pub roads_buf: Buffer,
     pub roads_count: u32,
+    /// Cities are not drawn by the GPU line pass; they are composited via Cairo.
+    pub cities: Vec<meso_data::map_data::City>,
 }
 
 impl WgpuMapGeometry {
@@ -575,6 +580,7 @@ impl WgpuMapGeometry {
             lakes_count,
             roads_buf,
             roads_count,
+            cities: map.cities.clone(),
         }
     }
 }
@@ -843,10 +849,15 @@ pub fn render_offscreen_from_geo(
             &texture_view,
             &bind_group,
             gmap,
+            viewport,
             show_roads,
         );
     }
-    readback_pixels(ctx, encoder, &texture, &readback_buf, bytes_per_row, w, h)
+    let mut img = readback_pixels(ctx, encoder, &texture, &readback_buf, bytes_per_row, w, h)?;
+    if let Some(gmap) = map_geo {
+        crate::cairo_render::overlay_cities_rgba(&mut img, &gmap.cities, viewport)?;
+    }
+    Ok(img)
 }
 
 pub struct OffscreenMapOverlay<'a> {
@@ -932,11 +943,16 @@ pub fn render_offscreen_frame(
             &texture_view,
             &bind_group,
             geo,
+            viewport,
             overlays.show_roads,
         );
     }
 
-    readback_pixels(ctx, encoder, &texture, &readback_buf, bytes_per_row, w, h)
+    let mut img = readback_pixels(ctx, encoder, &texture, &readback_buf, bytes_per_row, w, h)?;
+    if let Some(geo) = overlays.map_geo {
+        crate::cairo_render::overlay_cities_rgba(&mut img, &geo.cities, viewport)?;
+    }
+    Ok(img)
 }
 
 // ── Private helpers ───────────────────────────────────────────────────────────
@@ -1020,21 +1036,20 @@ pub fn encode_map_overlays(
     texture_view: &TextureView,
     radar_bind_group: &BindGroup,
     geo: &WgpuMapGeometry,
+    viewport: &Viewport,
     show_roads: bool,
 ) {
-    // Layer definitions: (color_rgba, vertex_buffer, vertex_count)
-    // Colors match the Cairo reference implementation in cairo_render.rs.
-    let mut layers: Vec<([f32; 4], &Buffer, u32)> = vec![
-        (
-            [0.45, 0.45, 0.45, 0.85],
-            &geo.counties_buf,
-            geo.counties_count,
-        ),
-        ([0.85, 0.85, 0.85, 0.95], &geo.states_buf, geo.states_count),
-        ([0.40, 0.60, 0.90, 0.85], &geo.lakes_buf, geo.lakes_count),
-    ];
-    if show_roads {
-        layers.push(([0.96, 0.96, 0.96, 0.85], &geo.roads_buf, geo.roads_count));
+    let lod = LayerLod::for_viewport(viewport, show_roads);
+    let mut layers: Vec<(Rgba, &Buffer, u32)> = Vec::new();
+    if lod.counties {
+        layers.push((COUNTY_COLOR, &geo.counties_buf, geo.counties_count));
+    }
+    layers.push((STATE_COLOR, &geo.states_buf, geo.states_count));
+    if lod.lakes {
+        layers.push((LAKE_COLOR, &geo.lakes_buf, geo.lakes_count));
+    }
+    if lod.roads {
+        layers.push((ROAD_COLOR, &geo.roads_buf, geo.roads_count));
     }
 
     // Build per-layer color uniform buffers and bind groups up front so all
