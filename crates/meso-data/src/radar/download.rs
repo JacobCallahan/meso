@@ -305,6 +305,25 @@ impl RadarDownloader {
         Ok(decompressed)
     }
 
+    /// Fetch and decompress a complete Level 2 volume, including dual-polarization
+    /// moments that may occur after the partial range used by animation.
+    pub async fn fetch_level2_full_decompressed(&self, url: &str) -> Result<Vec<u8>> {
+        let compressed = self
+            .client
+            .get(url)
+            .header("Accept-Encoding", "identity")
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        anyhow::ensure!(
+            compressed.starts_with(b"AR2V") || compressed.starts_with(b"ARCH"),
+            "Received invalid Level 2 radar data (invalid header magic)"
+        );
+        level2::decompress_level2(&compressed)
+    }
+
     /// Fetch and decompress the latest Level 2 scan for a site/product.
     ///
     /// Unlike [`fetch_level2_partial`] + manual decompress, this method routes

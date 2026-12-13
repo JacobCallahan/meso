@@ -21,6 +21,10 @@ use meso_data::radar::level3::Level3Data;
 
 use crate::frame::RenderedImage;
 use crate::geometry::{level2_to_quads, level3_to_quads, QuadBuffer};
+use crate::lod::{
+    city_lod_params, LayerLod, Rgba, COUNTY_COLOR, COUNTY_WIDTH, LAKE_COLOR, LAKE_WIDTH, ROAD_COLOR,
+    ROAD_WIDTH, STATE_COLOR, STATE_WIDTH,
+};
 use crate::overlay::{OverlaySet, Polyline};
 use crate::viewport::Viewport;
 
@@ -417,36 +421,95 @@ fn draw_map_cairo(
         Ok(())
     };
 
-    // County lines — dark gray, thinner
-    ctx.set_source_rgba(0.45, 0.45, 0.45, 0.85);
-    ctx.set_line_width(0.8);
-    draw_segments(ctx, &map.counties)?;
+    let lod = LayerLod::for_viewport(viewport, roads_visible);
+    let set_color = |c: Rgba| ctx.set_source_rgba(c[0] as f64, c[1] as f64, c[2] as f64, c[3] as f64);
 
-    // State lines — brighter gray/white, thicker
-    ctx.set_source_rgba(0.85, 0.85, 0.85, 0.95);
-    ctx.set_line_width(1.5);
+    if lod.counties {
+        set_color(COUNTY_COLOR);
+        ctx.set_line_width(COUNTY_WIDTH);
+        draw_segments(ctx, &map.counties)?;
+    }
+
+    set_color(STATE_COLOR);
+    ctx.set_line_width(STATE_WIDTH);
     draw_segments(ctx, &map.states)?;
 
-    // Lakes/rivers — light blue
-    ctx.set_source_rgba(0.4, 0.6, 0.9, 0.85);
-    ctx.set_line_width(1.0);
-    draw_segments(ctx, &map.lakes)?;
+    if lod.lakes {
+        set_color(LAKE_COLOR);
+        ctx.set_line_width(LAKE_WIDTH);
+        draw_segments(ctx, &map.lakes)?;
+    }
 
-    // Major roads — bright gray/white, drawn on top of water features
-    if roads_visible {
-        ctx.set_source_rgba(0.96, 0.96, 0.96, 0.85);
-        ctx.set_line_width(0.9);
+    // Major roads — dimmer than county lines
+    if lod.roads {
+        set_color(ROAD_COLOR);
+        ctx.set_line_width(ROAD_WIDTH);
         draw_segments(ctx, &map.roads_major)?;
     }
 
-    // City labels — LOD tuned by zoom (more/smaller towns as users zoom in)
+    draw_cities_cairo(ctx, &map.cities, viewport)
+}
+
+/// Composite city dots and labels onto an RGBA image (used by the GPU path,
+/// which only draws line layers).
+pub fn overlay_cities_rgba(
+    img: &mut crate::frame::RenderedImage,
+    cities: &[meso_data::map_data::City],
+    viewport: &Viewport,
+) -> Result<()> {
+    let (w, h) = (img.width as i32, img.height as i32);
+    let mut surface = ImageSurface::create(Format::ARgb32, w, h)?;
+    let stride = surface.stride() as usize;
+    {
+        let mut data = surface.data()?;
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let s = (y * w as usize + x) * 4;
+                let d = y * stride + x * 4;
+                let a = img.data[s + 3] as u16;
+                data[d] = ((img.data[s + 2] as u16 * a + 127) / 255) as u8;
+                data[d + 1] = ((img.data[s + 1] as u16 * a + 127) / 255) as u8;
+                data[d + 2] = ((img.data[s] as u16 * a + 127) / 255) as u8;
+                data[d + 3] = a as u8;
+            }
+        }
+    }
+    {
+        let ctx = Context::new(&surface)?;
+        draw_cities_cairo(&ctx, cities, viewport)?;
+    }
+    let data = surface.data()?;
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let s = (y * w as usize + x) * 4;
+            let d = y * stride + x * 4;
+            let a = data[d + 3] as u16;
+            let un = |c: u8| if a == 0 { 0 } else { ((c as u16 * 255 + a / 2) / a).min(255) as u8 };
+            img.data[s] = un(data[d + 2]);
+            img.data[s + 1] = un(data[d + 1]);
+            img.data[s + 2] = un(data[d]);
+            img.data[s + 3] = a as u8;
+        }
+    }
+    Ok(())
+}
+
+/// City dots and labels — LOD tuned by zoom (smaller towns appear as users zoom in).
+fn draw_cities_cairo(
+    ctx: &Context,
+    cities: &[meso_data::map_data::City],
+    viewport: &Viewport,
+) -> Result<()> {
+    let w = viewport.width as f64;
+    let h = viewport.height as f64;
+    let (min_lat, max_lat, min_lon, max_lon) = viewport.visible_latlon_bounds(20.0);
     let zoom = viewport.zoom;
     let (pop_threshold, max_labels, min_sep_px) = city_lod_params(zoom);
     ctx.set_source_rgba(1.0, 1.0, 0.6, 1.0);
     ctx.set_font_size((9.0 + zoom.min(5.0) * 0.7).clamp(8.5, 12.5));
     let mut placed: Vec<(f64, f64)> = Vec::new();
 
-    for city in &map.cities {
+    for city in cities {
         if city.population < pop_threshold {
             break; // sorted descending, no need to continue
         }
@@ -475,10 +538,20 @@ fn draw_map_cairo(
         }
         placed.push((cx, cy));
 
-        // Draw a small dot at city location
+        // Dark halo keeps dots and labels legible over radar echoes.
+        ctx.set_source_rgba(0.0, 0.0, 0.0, 0.85);
+        ctx.set_line_width(3.0);
+        ctx.new_sub_path();
+        ctx.arc(cx, cy, 2.0, 0.0, 2.0 * std::f64::consts::PI);
+        ctx.stroke()?;
+        ctx.move_to(cx + 3.0, cy - 3.0);
+        ctx.text_path(&city.name);
+        ctx.stroke()?;
+
+        ctx.set_source_rgba(1.0, 1.0, 0.6, 1.0);
+        ctx.new_sub_path();
         ctx.arc(cx, cy, 2.0, 0.0, 2.0 * std::f64::consts::PI);
         ctx.fill()?;
-        // Label slightly offset
         ctx.move_to(cx + 3.0, cy - 3.0);
         ctx.show_text(&city.name)?;
     }
@@ -486,20 +559,26 @@ fn draw_map_cairo(
     Ok(())
 }
 
-fn city_lod_params(zoom: f64) -> (u32, usize, f64) {
-    if zoom < 0.7 {
-        (1_500_000, 20, 78.0)
-    } else if zoom < 1.0 {
-        (800_000, 30, 66.0)
-    } else if zoom < 1.5 {
-        (300_000, 55, 54.0)
-    } else if zoom < 2.5 {
-        (120_000, 90, 44.0)
-    } else if zoom < 4.0 {
-        (50_000, 140, 34.0)
-    } else if zoom < 6.0 {
-        (20_000, 220, 26.0)
-    } else {
-        (5_000, 320, 20.0)
+#[cfg(test)]
+mod city_overlay_tests {
+    use super::*;
+    use meso_data::geo::latlon::LatLon;
+    use meso_data::map_data::City;
+
+    #[test]
+    fn overlay_draws_city_dot_on_rgba() {
+        let center = LatLon { lat: 35.0, lon: -97.0 };
+        let vp = Viewport::new(center, 200, 200);
+        let city = City {
+            name: "X".into(),
+            state: "OK".into(),
+            lat: 35.0,
+            lon: -97.0,
+            population: 2_000_000,
+        };
+        let mut img = RenderedImage::new(200, 200);
+        overlay_cities_rgba(&mut img, &[city], &vp).unwrap();
+        let i = (100 * 200 + 100) * 4;
+        assert_eq!(&img.data[i..i + 4], &[255, 255, 153, 255]);
     }
 }

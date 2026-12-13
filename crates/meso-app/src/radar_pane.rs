@@ -136,7 +136,9 @@ impl RadarPaneState {
         };
         let mut vp = Viewport::new(site_center, 800, 600);
         vp.center = center;
-        vp.zoom = cfg.radar_zoom.max(0.1);
+        vp.zoom = cfg
+            .radar_zoom
+            .clamp(meso_render::viewport::min_zoom(), meso_render::viewport::MAX_ZOOM);
         let mut overlays = OverlaySet::new();
         overlays.rings_visible = cfg.radar_show_rings;
         overlays.roads_visible = cfg.radar_show_major_roads;
@@ -628,6 +630,19 @@ pub fn build_radar_pane(
         "Generate 1–2 hour forecast from current radar animation",
     ));
     toolbar.append(&nowcast_btn);
+    if crate::export_dialog::dev_mode() {
+        let export_btn = Button::with_label("🧪 Export");
+        export_btn.set_tooltip_text(Some("Export a nowcast research scenario (--dev)"));
+        let export_state = Rc::clone(&left_state);
+        let export_cfg = Rc::clone(&shared_cfg);
+        export_btn.connect_clicked(move |btn| {
+            if let Some(win) = btn.root().and_then(|r| r.downcast::<gtk4::Window>().ok()) {
+                let site = export_state.borrow().site_id.clone();
+                crate::export_dialog::show_export_dialog(&win, &site, Rc::clone(&export_cfg));
+            }
+        });
+        toolbar.append(&export_btn);
+    }
     toolbar.append(&pane_toggle_btn);
     toolbar.append(&overlay_btn);
     vbox.append(&toolbar);

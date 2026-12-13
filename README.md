@@ -125,6 +125,29 @@ cargo build
 ./target/debug/meso
 ```
 
+### Exporting nowcast research scenarios
+
+The `meso-nowcast` crate includes a developer CLI that fetches complete Level 2
+volumes and exports calibrated reflectivity, velocity, ZDR, and CC tensors:
+
+```bash
+cargo run -p meso-nowcast --bin export_scenario -- KTLX supercell 36 ./scenarios "Curated event"
+```
+
+The frame count must be 30–36. Each frame is rasterized to a 512×512,
+1-km radar-centered grid. Safetensors files retain physical units and include
+per-moment validity masks; `metadata.json` records timestamps and missing
+five-minute slots. This is a research-data exporter, not a training or
+user-facing learned forecast feature. It currently requires all four moments
+in every scan; VCP and clutter/AP quality fields are not exported yet.
+
+Training and ONNX export live in `python/meso_nowcast_train/` (see its README).
+
+The same export is available in the GUI: launch `meso --dev`, then use the
+**🧪 Export** button in the Radar toolbar. The dialog defaults the output
+directory to `~/.local/share/Meso/scenarios` (the platform data dir) and has an
+"Open folder" button after a successful export.
+
 ---
 
 ## Running
