@@ -22,6 +22,8 @@ mod observations_pane;
 mod panel;
 mod radar_overlay_dialog;
 mod radar_pane;
+mod refs_products;
+mod refs_render;
 mod runtime;
 mod satellite_pane;
 mod settings_panel;

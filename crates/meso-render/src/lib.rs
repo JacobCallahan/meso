@@ -19,6 +19,7 @@ pub mod frame;
 pub mod geometry;
 pub mod lod;
 pub mod overlay;
+pub mod refs;
 pub mod viewport;
 pub mod wgpu_render;
 

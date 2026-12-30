@@ -62,8 +62,8 @@ fn default_alerts_pane_position() -> i32 {
 fn default_neg_one() -> i32 {
     -1
 }
-fn default_sref() -> String {
-    "sref".to_string()
+fn default_refs() -> String {
+    "refs".to_string()
 }
 fn default_conus() -> String {
     "CONUS".to_string()
@@ -152,9 +152,12 @@ pub struct Config {
     /// Alerts pane divider position (-1 = default)
     #[serde(default = "default_alerts_pane_position")]
     pub alerts_pane_position: i32,
-    /// Favorited SREF model product IDs
+    /// Favorited REFS model product IDs
     #[serde(default)]
     pub model_favorites: Vec<String>,
+    /// Whether legacy SREF favorites have been discarded.
+    #[serde(default)]
+    pub refs_favorites_migrated: bool,
     /// Favorited observation station IDs
     #[serde(default)]
     pub obs_favorites: Vec<String>,
@@ -173,8 +176,8 @@ pub struct Config {
     /// National products pane divider position (-1 = auto-fit to 75%)
     #[serde(default = "default_neg_one")]
     pub national_pane_position: i32,
-    /// Last selected NCEP model type ("sref", "gfs", "nam", "rap", "hrrr")
-    #[serde(default = "default_sref")]
+    /// Last selected model type ("refs", "gfs", "nam", "rap", "hrrr")
+    #[serde(default = "default_refs")]
     pub ncep_model_type: String,
     /// Last selected NCEP sector (e.g. "CONUS")
     #[serde(default = "default_conus")]
@@ -289,13 +292,14 @@ impl Default for Config {
             spc_pane_position: -1,
             alerts_pane_position: default_alerts_pane_position(),
             model_favorites: Vec::new(),
+            refs_favorites_migrated: true,
             obs_favorites: Vec::new(),
             sounding_favorites: Vec::new(),
             radar_favorite_sites: Vec::new(),
             sounding_last_site: String::new(),
             soundings_pane_position: -1,
             national_pane_position: -1,
-            ncep_model_type: "sref".to_string(),
+            ncep_model_type: default_refs(),
             ncep_sector: "CONUS".to_string(),
             locations: default_locations(),
             active_location: default_active_location(),
@@ -368,8 +372,19 @@ impl Config {
         if cfg.radar_active_track_id.is_empty() {
             cfg.radar_active_track_id = default_radar_active_track_id();
         }
+        cfg.migrate_models();
 
         cfg
+    }
+
+    fn migrate_models(&mut self) {
+        if !self.refs_favorites_migrated {
+            self.model_favorites.clear();
+            self.refs_favorites_migrated = true;
+        }
+        if self.ncep_model_type == "sref" {
+            self.ncep_model_type = default_refs();
+        }
     }
 
     pub fn save(&self) -> Result<()> {
@@ -377,8 +392,41 @@ impl Config {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+
         let s = toml::to_string_pretty(self)?;
         std::fs::write(&path, s)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrates_old_favorites_once_and_preserves_ncep_settings() {
+        let legacy = Config {
+            ncep_model_type: "gfs".into(),
+            ncep_sector: "NATL".into(),
+            model_favorites: vec!["SREF_old".into()],
+            ..Config::default()
+        };
+        let mut serialized = toml::Value::try_from(legacy).unwrap();
+        serialized
+            .as_table_mut()
+            .unwrap()
+            .remove("refs_favorites_migrated");
+        let mut cfg: Config = serialized.try_into().unwrap();
+        cfg.migrate_models();
+        assert!(cfg.model_favorites.is_empty());
+        assert_eq!(cfg.ncep_model_type, "gfs");
+        assert_eq!(cfg.ncep_sector, "NATL");
+        cfg.model_favorites.push("stp".into());
+        cfg.migrate_models();
+        assert_eq!(cfg.model_favorites, ["stp"]);
+        cfg.ncep_model_type = "sref".into();
+        cfg.migrate_models();
+        assert_eq!(cfg.ncep_model_type, "refs");
+        assert_eq!(cfg.model_favorites, ["stp"]);
     }
 }

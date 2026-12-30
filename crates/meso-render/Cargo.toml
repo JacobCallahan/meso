@@ -9,13 +9,13 @@ license.workspace = true
 meso-data = { path = "../meso-data" }
 wgpu.workspace = true
 cairo-rs.workspace = true
-image.workspace = true
 anyhow.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 byteorder.workspace = true
 tokio.workspace = true
 bytemuck.workspace = true
 rayon.workspace = true
-pollster.workspace = true
+
+[dev-dependencies]
+chrono.workspace = true
 

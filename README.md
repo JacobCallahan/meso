@@ -14,7 +14,7 @@ enthusiasts and professionals who know what they're looking for.
 - **Forecast** — 7-day NWS forecast + current surface observations (METAR/TAF) for any location
 - **Soundings** — Upper-air sounding viewer (Skew-T) for all NWS rawinsonde sites
 - **National Products** — WPC surface analysis, QPF, NHC tropical outlooks, upper-air analysis
-- **Models** — SREF, NAM, GFS, RAP, HRRR output via NCEP MAG; animation with local timestamps
+- **Models** — Native SPC REFS fields, members and overlays, plus NAM, GFS, RAP and HRRR from NCEP MAG; animation with local timestamps
 - **SPC** — Mesoscale analysis products with zoom/pan
 - **meso-updraft** — Optional background daemon that pre-caches subscribed products
 
@@ -44,8 +44,18 @@ enthusiasts and professionals who know what they're looking for.
 **SPC Mesoanalysis** — Mesoscale environmental fields for real-time severe-weather diagnosis.
 [![SPC Mesoanalysis](media/features/8_spc_mesoanalysis.png)](media/features/8_spc_mesoanalysis.png)
 
-**SREF Ensemble Models** — Ensemble guidance to assess spread and forecast confidence.
-[![SREF Ensemble Models](media/features/9_models_sref_ensemble.png)](media/features/9_models_sref_ensemble.png)
+**SPC REFS** — Experimental ensemble and GREFS guidance across eight product
+categories, member reflectivity, selected composite layers, and map/outlook
+overlays. This is a subset of the SPC viewer, not full product parity. The
+latest cycle may be incomplete while SPC publishes it. Some color ramps are
+approximations; the upper end of the updraft-helicity scale is especially
+uncertain because SPC's published thresholds are not monotonic.
+Guidance is interpolated for display from SPC's coarse grid; it does not add
+forecast detail. REFS animation caches rendered frames up to 1 GiB per product;
+the first pass and frames beyond that limit must still be loaded and rendered.
+REFS data and outlooks are provided by NOAA/SPC; forecast-office boundaries are
+from NOAA/NWS. Low-altitude ARTCC boundaries are provided by the FAA and are
+not ground-level control-area boundaries.
 
 **NCEP Models** — Broad model product access with local timestamps and animation support.
 [![NCEP Models](media/features/10_models_ncep.png)](media/features/10_models_ncep.png)

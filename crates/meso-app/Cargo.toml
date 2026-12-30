@@ -31,5 +31,4 @@ glow = "0.13"
  
 tracing-subscriber.workspace = true
 chrono.workspace = true
-image.workspace = true
 reqwest = { workspace = true, features = ["json", "gzip", "deflate"] }

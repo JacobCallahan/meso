@@ -41,6 +41,107 @@ pub fn latlon_to_gl(point: &LatLon, center: &LatLon, scale: f32) -> (f32, f32) {
     (x, y)
 }
 
+/// A spherical Lambert grid with a single standard parallel.
+///
+/// Grid coordinates increase eastward and northward from the first point;
+/// raster renderers need to flip the y coordinate for a top-left origin.
+#[derive(Clone, Copy, PartialEq)]
+pub struct LambertGrid {
+    central_lon: f64,
+    n: f64,
+    rf: f64,
+    origin_x: f64,
+    origin_y: f64,
+    dx: f64,
+    dy: f64,
+}
+
+impl LambertGrid {
+    pub fn new(
+        origin: &LatLon,
+        central_lon: f64,
+        standard_parallel: f64,
+        earth_radius: f64,
+        dx: f64,
+        dy: f64,
+    ) -> Option<Self> {
+        if !central_lon.is_finite()
+            || !standard_parallel.is_finite()
+            || standard_parallel.abs() >= 90.0
+            || standard_parallel.abs() < f64::EPSILON
+            || !earth_radius.is_finite()
+            || earth_radius <= 0.0
+            || !dx.is_finite()
+            || dx <= 0.0
+            || !dy.is_finite()
+            || dy <= 0.0
+        {
+            return None;
+        }
+        let phi = standard_parallel.to_radians();
+        let n = phi.sin();
+        let rf =
+            earth_radius * phi.cos() * (std::f64::consts::FRAC_PI_4 + phi / 2.0).tan().powf(n) / n;
+        let mut grid = Self {
+            central_lon,
+            n,
+            rf,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            dx,
+            dy,
+        };
+        (grid.origin_x, grid.origin_y) = grid.project(origin)?;
+        Some(grid)
+    }
+
+    fn project(&self, point: &LatLon) -> Option<(f64, f64)> {
+        if !point.lat.is_finite() || point.lat.abs() >= 90.0 || !point.lon.is_finite() {
+            return None;
+        }
+        let lon = (point.lon - self.central_lon + 180.0).rem_euclid(360.0) - 180.0;
+        let theta = self.n * lon.to_radians();
+        let rho = self.rf
+            / (std::f64::consts::FRAC_PI_4 + point.lat.to_radians() / 2.0)
+                .tan()
+                .powf(self.n);
+        let result = (rho * theta.sin(), -rho * theta.cos());
+        (result.0.is_finite() && result.1.is_finite()).then_some(result)
+    }
+
+    pub fn grid_point(&self, point: &LatLon) -> Option<(f64, f64)> {
+        let (x, y) = self.project(point)?;
+        Some(((x - self.origin_x) / self.dx, (y - self.origin_y) / self.dy))
+    }
+
+    pub fn subdivided(self, factor: usize) -> Option<Self> {
+        if factor == 0 {
+            return None;
+        }
+        Some(Self {
+            dx: self.dx / factor as f64,
+            dy: self.dy / factor as f64,
+            ..self
+        })
+    }
+
+    pub fn latlon_at(&self, x: f64, y: f64) -> Option<LatLon> {
+        let px = self.origin_x + x * self.dx;
+        let py = self.origin_y + y * self.dy;
+        let sign = self.n.signum();
+        let rho = sign * px.hypot(py);
+        if !rho.is_finite() || rho == 0.0 {
+            return None;
+        }
+        let theta = (sign * px).atan2(-sign * py);
+        let lat = (2.0 * (self.rf / rho).powf(1.0 / self.n).atan() - std::f64::consts::FRAC_PI_2)
+            .to_degrees();
+        let lon = self.central_lon + (theta / self.n).to_degrees();
+        (lat.is_finite() && lon.is_finite())
+            .then(|| LatLon::new(lat, (lon + 180.0).rem_euclid(360.0) - 180.0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -107,5 +208,33 @@ mod tests {
             y > 0.0,
             "north of center should have positive y in GL space"
         );
+    }
+
+    #[test]
+    fn lambert_matches_spc_refs_grid_coordinates() {
+        let origin = LatLon::new(21.138123, -122.719528);
+        let grid = LambertGrid::new(&origin, -97.5, 38.5, 6_371_229.0, 3000.0, 3000.0).unwrap();
+        for (lat, lon, expected_x, expected_y) in [
+            (21.138123, -122.719528, 0.0, 0.0),
+            (24.364575589254695, -97.5049883644447, 899.0, 0.0),
+            (38.49724665100054, -97.505976691042, 899.0, 529.0),
+            (47.84219502248866, -60.9171927718378, 1798.0, 1058.0),
+        ] {
+            let (x, y) = grid.grid_point(&LatLon::new(lat, lon)).unwrap();
+            assert!((x - expected_x).abs() < 0.001, "x={x}");
+            assert!((y - expected_y).abs() < 0.001, "y={y}");
+            let point = grid.latlon_at(expected_x, expected_y).unwrap();
+            assert!((point.lat - lat).abs() < 0.00001);
+            assert!((point.lon - lon).abs() < 0.00001);
+        }
+    }
+
+    #[test]
+    fn lambert_rejects_invalid_coordinates_and_spacing() {
+        let origin = LatLon::new(21.0, -123.0);
+        assert!(LambertGrid::new(&origin, -97.5, 38.5, 6_371_229.0, 0.0, 3000.0).is_none());
+        let grid = LambertGrid::new(&origin, -97.5, 38.5, 6_371_229.0, 3000.0, 3000.0).unwrap();
+        assert!(grid.grid_point(&LatLon::new(f64::NAN, 0.0)).is_none());
+        assert!(grid.grid_point(&LatLon::new(90.0, 0.0)).is_none());
     }
 }
